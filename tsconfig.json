@@ -1,6 +1,8 @@
 {
     "compilerOptions": {
-        "module": "Node16",
+        "skipLibCheck": true,
+        "module": "esnext",
+        "moduleResolution": "bundler",
         "target": "ES2022",
         "lib": [
             "ES2022"

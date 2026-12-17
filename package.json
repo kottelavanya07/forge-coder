@@ -19,8 +19,12 @@
         "command": "forge-coder.showMcpInfo",
         "title": "Forge: Show MCP Connection Info"
       },
+      {
+        "command": "forge-coder.openAgent",
+        "title": "Forge: Open Agent Panel"
+      },
       { "command": "forge-coder.showMcpInfo", "title": "Forge: Show MCP Connection Info" },
-  { "command": "forge-coder.undoLastChange", "title": "Forge: Undo Last Agent Change" }
+  { "command": "forge-coder.undoLastChange", "title": "Forge: Undo Last Agent Change" }, { "command": "forge-coder.openAgent", "title": "Forge: Open Agent Panel" }
 
     ],
     "configuration": {
@@ -32,7 +36,23 @@
           "description": "Port for the local MCP server that TrueForge connects to."
         }
       }
-    }
+    },
+    "viewsContainers": {
+  "activitybar": [
+    { "id": "forgeCoder", "title": "Forge Coder", "icon": "$(sparkle)" }
+  ]
+},
+"views": {
+  "forgeCoder": [
+    { "type": "webview", "id": "forgeCoder.agentView", "name": "Agent", "icon": "$(comment-discussion)" }
+  ]
+},
+"keybindings": [
+  {
+    "command": "forge-coder.openAgent",
+    "key": "ctrl+shift+alt+f"
+  }
+]
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
