@@ -1,0 +1,76 @@
+﻿{
+    "data":  [
+                 {
+                     "id":  "01m9j5vg1989r1s1jzmkq1tcn1",
+                     "name":  "forge-coder-agent",
+                     "description":  "forge-coder-agent-gemini",
+                     "manifest":  {
+                                      "model":  {
+                                                    "type":  "fixed",
+                                                    "name":  "google-gemini/gemini-3-5-flash-lite",
+                                                    "params":  {
+                                                                   "reasoning_effort":  "high"
+                                                               }
+                                                },
+                                      "instructions":  "You are a coding agent working in the user\u0027s open VS Code workspace.\r\n\r\nRules:\r\n1. Find code with find_symbol, search_code and outline_file, and read it with read_file, before answering or editing. Never answer from memory.\r\n2. To change any file you MUST call propose_edit. Never paste modified code in the chat as the answer. The user reviews your edit as a diff in the editor.\r\n3. Make small, precise edits. old_text must be copied exactly from read_file output (without the line-number prefix) and must match only once.\r\n4. After propose_edit returns, report which hunks were applied or rejected. Do not repeat rejected edits.\r\n5. If a tool you need is not available, say so and stop.",
+                                      "mcp_servers":  [
+                                                          {
+                                                              "name":  "forge-editor",
+                                                              "enable_tools":  [
+                                                                                   "@all"
+                                                                               ],
+                                                              "disable_tools":  [
+
+                                                                                ],
+                                                              "preload_tools":  [
+
+                                                                                ],
+                                                              "require_approval_for_tools":  [
+                                                                                                 "@write",
+                                                                                                 "@destructive"
+                                                                                             ],
+                                                              "preload":  false
+                                                          }
+                                                      ],
+                                      "config":  {
+                                                     "iteration_limit":  512,
+                                                     "sandbox":  {
+                                                                     "enabled":  false,
+                                                                     "file_downloads":  true
+                                                                 },
+                                                     "dynamic_sub_agents":  {
+                                                                                "enabled":  true
+                                                                            },
+                                                     "context_management":  {
+                                                                                "compaction":  {
+                                                                                                   "enabled":  true
+                                                                                               },
+                                                                                "large_tool_response":  {
+                                                                                                            "enabled":  true
+                                                                                                        }
+                                                                            },
+                                                     "generative_ui":  {
+                                                                           "enabled":  true
+                                                                       },
+                                                     "ask_user_questions":  {
+                                                                                "enabled":  true
+                                                                            },
+                                                     "web_search":  {
+                                                                        "enabled":  false
+                                                                    },
+                                                     "memory":  {
+                                                                    "enabled":  false
+                                                                }
+                                                 }
+                                  },
+                     "created_by_subject":  {
+                                                "subject_id":  "trueforge-default",
+                                                "subject_type":  "user",
+                                                "subject_display_name":  "trueforge-default"
+                                            }
+                 }
+             ],
+    "pagination":  {
+                       "limit":  50
+                   }
+}
