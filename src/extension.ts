@@ -1,26 +1,48 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
+import { startMcpServer, McpHandle } from './mcpServer';
+import { registerReview } from './review';
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
-export function activate(context: vscode.ExtensionContext) {
+let mcp: McpHandle | undefined;
 
-	// Use the console to output diagnostic information (console.log) and errors (console.error)
-	// This line of code will only be executed once when your extension is activated
-	console.log('Congratulations, your extension "forge-coder" is now active!');
+export async function activate(context: vscode.ExtensionContext) {
+  const output = vscode.window.createOutputChannel('Forge Coder');
+  context.subscriptions.push(output);
+  output.appendLine('Forge Coder build: v3 (propose_edit + diff review, port 7777)');
+  registerReview(context);
 
-	// The command has been defined in the package.json file
-	// Now provide the implementation of the command with registerCommand
-	// The commandId parameter must match the command field in package.json
-	const disposable = vscode.commands.registerCommand('forge-coder.helloWorld', () => {
-		// The code you place here will be executed every time your command is executed
-		// Display a message box to the user
-		vscode.window.showInformationMessage('Hello World from forge-coder!');
-	});
+  try {
+    mcp = await startMcpServer(context, output);
+    output.appendLine(`MCP server listening at ${mcp.url}`);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    output.appendLine(`Could not start MCP server: ${msg}`);
+    vscode.window.showErrorMessage(`Forge Coder: could not start the MCP server. ${msg}`);
+  }
 
-	context.subscriptions.push(disposable);
+  context.subscriptions.push(
+    vscode.commands.registerCommand('forge-coder.showMcpInfo', async () => {
+      if (!mcp) {
+        vscode.window.showErrorMessage('Forge Coder: the MCP server is not running. See the "Forge Coder" output.');
+        output.show();
+        return;
+      }
+      output.appendLine(`URL:    ${mcp.url}`);
+      output.appendLine(`Header: Authorization: Bearer ${mcp.token}`);
+      output.show();
+      const choice = await vscode.window.showInformationMessage(
+        `Forge Coder MCP server: ${mcp.url}`,
+        'Copy URL',
+        'Copy Token',
+      );
+      if (choice === 'Copy URL') {
+        await vscode.env.clipboard.writeText(mcp.url);
+      } else if (choice === 'Copy Token') {
+        await vscode.env.clipboard.writeText(mcp.token);
+      }
+    }),
+  );
 }
 
-// This method is called when your extension is deactivated
-export function deactivate() {}
+export function deactivate() {
+  mcp?.dispose();
+}
