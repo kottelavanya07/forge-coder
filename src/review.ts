@@ -1,7 +1,9 @@
-﻿// Forge Coder - diff review for agent edits (v4: queued reviews, no tool timeout).
+// Forge Coder - diff review for agent edits (v4: queued reviews, no tool timeout).
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { structuredPatch } from 'diff';
+import { execFile } from 'child_process';
+import * as fs from 'fs';
 
 export interface EditSpec {
   old_text: string;
@@ -85,6 +87,36 @@ export function applyEditSpecs(content: string, edits: EditSpec[]): string {
   return out;
 }
 
+function pythonPath(): string {
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+  for (const c of [path.join(root, '.venv', 'Scripts', 'python.exe'), path.join(root, '.venv', 'bin', 'python')]) {
+    if (fs.existsSync(c)) {
+      return c;
+    }
+  }
+  return 'python';
+}
+
+/** Short error text if the code is not valid Python; undefined if it is valid (or Python is unavailable). */
+function checkPythonSyntax(code: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      pythonPath(),
+      ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'],
+      { timeout: 10000 },
+      (err, stdout, stderr) => {
+        if (!err || (err as NodeJS.ErrnoException).code === 'ENOENT') {
+          resolve(undefined);
+          return;
+        }
+        const out = (String(stdout) + String(stderr)).trim();
+        resolve(out.split(/\r?\n/).slice(-3).join(' | '));
+      },
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(code);
+  });
+}
 function computeHunks(original: string, proposed: string): Hunk[] {
   const patch = structuredPatch('original', 'proposed', original, proposed, '', '', { context: 0 });
   return patch.hunks.map((h, index) => ({
@@ -194,6 +226,15 @@ async function prepare(uri: vscode.Uri, rel: string, edits: EditSpec[]): Promise
   }
   if (proposed === original) {
     return `No change: the proposed text for ${rel} is identical to the current file.`;
+  }
+  if (/\.pyi?$/.test(rel)) {
+    const syntaxError = await checkPythonSyntax(proposed);
+    if (syntaxError) {
+      throw new Error(
+        `This edit would leave ${rel} with a Python syntax error (${syntaxError}). ` +
+          `Nothing was shown or written. Check brackets, parentheses and decorators. If old_text contains a line, new_text must contain it too unless you mean to remove it. Propose the corrected edit.`,
+      );
+    }
   }
   const hunks = computeHunks(original, proposed);
   if (hunks.length === 0) {
