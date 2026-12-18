@@ -243,7 +243,10 @@ export class AgentChat {
         try {
           const parsed = JSON.parse(args || '{}') as { tool_name?: string; arguments?: unknown };
           name = parsed.tool_name ?? name;
-          args = JSON.stringify(parsed.arguments ?? {});
+          const rest: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+          delete rest.mcp_server;
+          delete rest.tool_name;
+          args = JSON.stringify(rest.arguments ?? rest);
         } catch {
           // keep the wrapper name
         }

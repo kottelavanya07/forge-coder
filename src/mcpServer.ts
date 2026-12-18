@@ -13,6 +13,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { proposeEdit } from './review';
 import { registerReview } from './review';
+import { searchRanked, repoMap } from './context';
 const MAX_OUTPUT_CHARS = 20000;
 const DEFAULT_READ_LINES = 400;
 const IGNORE_GLOB =
@@ -236,8 +237,7 @@ function buildServer(log: vscode.OutputChannel): McpServer {
       },
     },
     async (args) =>
-      run('search_code', args, () => searchCode(args.query, args.is_regex, args.glob, args.max_results)),
-  );
+      run('search_code', args, async () => text(await searchRanked(args.query, args.is_regex, args.glob))),  );
 
   server.registerTool(
     'find_symbol',
@@ -282,6 +282,15 @@ function buildServer(log: vscode.OutputChannel): McpServer {
         const uri = resolveInWorkspace(args.path);
         return text(await proposeEdit(uri, toRel(uri), args.edits, extra.signal));
       }),
+  );
+    server.registerTool(
+    'repo_map',
+    {
+      description:
+        'Compact, size-limited map of the repository: each Python file under src/ (or a chosen folder) with its top-level classes and functions. Call this FIRST to decide which files to read.',
+      inputSchema: { folder: z.string().optional().describe('Folder to map, e.g. "src" (default) or "tests"') },
+    },
+    async (args) => run('repo_map', args, async () => text(await repoMap(args.folder))),
   );
   return server;
 }
