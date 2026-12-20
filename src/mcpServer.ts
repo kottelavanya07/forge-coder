@@ -11,7 +11,8 @@ import express from 'express';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { proposeEdit } from './review';
+import { proposeEdit, takeFailureNotes } from './review';
+import { runCommandWithApproval } from './commands';
 import { registerReview } from './review';
 import { searchRanked, repoMap } from './context';
 const MAX_OUTPUT_CHARS = 20000;
@@ -189,7 +190,12 @@ function buildServer(log: vscode.OutputChannel): McpServer {
   const run = async (name: string, args: unknown, fn: () => Promise<ToolResult>): Promise<ToolResult> => {
     log.appendLine(`[tool] ${name} ${JSON.stringify(args)}`);
     try {
-      return await fn();
+      const result = await fn();
+      const notes = takeFailureNotes();
+      if (notes.length > 0) {
+        result.content.unshift({ type: 'text', text: notes.join('\n') + '\n---' });
+      }
+      return result;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.appendLine(`[tool] ${name} failed: ${msg}`);
@@ -292,6 +298,20 @@ function buildServer(log: vscode.OutputChannel): McpServer {
     },
     async (args) => run('repo_map', args, async () => text(await repoMap(args.folder))),
   );
+  server.registerTool(
+    'run_command',
+    {
+      description:
+        'Run ONE shell command in the workspace root (the Python virtual environment .venv is on PATH). The user must click Run before it executes. ' +
+        'Use it to run tests, for example "pytest tests/test_cli.py -q", and for read-only checks such as "git status --short" or "git diff". ' +
+        'It cannot change files: use propose_edit for that. Only the last 6000 characters of output are returned. ' +
+        'Run tests only after every propose_edit result says the edits were applied.',
+      inputSchema: { command: z.string().describe('The exact command line, for example "pytest tests/test_cli.py -q"') },
+    },
+    async (args, extra) =>
+      run('run_command', args, async () => text(await runCommandWithApproval(args.command, extra.signal))),
+  );
+
   return server;
 }
 

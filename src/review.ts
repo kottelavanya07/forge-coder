@@ -47,6 +47,14 @@ interface Snapshot {
 }
 const undoStack: Snapshot[] = [];
 
+// Files with a review that is still open or queued, and failures the agent has not been told about yet.
+const pendingFiles = new Set<string>();
+const failureNotes: string[] = [];
+
+export function takeFailureNotes(): string[] {
+  return failureNotes.splice(0, failureNotes.length);
+}
+
 // Reviews run one at a time so two quick-picks never fight for the screen.
 let queue: Promise<unknown> = Promise.resolve();
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -324,9 +332,24 @@ export async function proposeEdit(
     return first;
   }
 
-  const decision = enqueue(() => runReview(uri, rel, edits, signal)).catch((e) => {
+  if (pendingFiles.has(rel)) {
+    throw new Error(
+      `A review for ${rel} is still open or queued. Wait for the user to finish it, then call read_file on ${rel} again before proposing another edit to that file.`,
+    );
+  }
+  pendingFiles.add(rel);
+  const decision = enqueue(async () => {
+    try {
+      return await runReview(uri, rel, edits, signal);
+    } finally {
+      pendingFiles.delete(rel);
+    }
+  }).catch((e) => {
     const m = e instanceof Error ? e.message : String(e);
     void vscode.window.showErrorMessage(`Forge Coder: ${m}`);
+    failureNotes.push(
+      `NOTE: your earlier propose_edit for ${rel} FAILED after you were told it was pending: ${m} The file was NOT changed. Re-read it with read_file and send the edit again.`,
+    );
     return `Error: ${m}`;
   });
 

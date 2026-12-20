@@ -102,6 +102,7 @@ export class AgentChat {
       } else if (m.type === 'stop') {
         void this.stop();
       } else if (m.type === 'new') {
+        cancelAllEdits();
         this.sessionId = undefined;
       }
     }));
