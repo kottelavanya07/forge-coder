@@ -21,6 +21,16 @@ interface Ev {
   state?: { status: string; reason?: string; message?: string; output?: { content?: string | null } | null };
 }
 
+interface RunState {
+  streamed: boolean;
+  error?: string;
+}
+
+interface RunResult {
+  error?: string;
+  produced: boolean;
+}
+
 // The SDK is loaded only when the first message is sent, so a problem in it can never stop the extension from starting.
 let sdk: typeof import('@truefoundry/trueforge-sdk') | undefined;
 
@@ -36,6 +46,21 @@ function shorten(s: string, n: number): string {
   return one.length > n ? one.slice(0, n) + '...' : one;
 }
 
+function brief(msg: string): string {
+  return shorten(msg.replace(/^\[Model Error\]\s*/i, ''), 140);
+}
+
+/** Problems that may go away by themselves: worth a retry. An invalid key (401/403) is not one of them. */
+function isTransient(msg: string): boolean {
+  return /\b(429|5\d\d)\b|rate limit|quota|too many|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|overloaded|unavailable|unable to verify|certificate|cannot connect/i.test(
+    msg,
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class AgentPanel implements vscode.WebviewViewProvider {
   static readonly viewType = 'forgeCoder.agentView';
 
@@ -43,7 +68,9 @@ export class AgentPanel implements vscode.WebviewViewProvider {
   private client?: TrueForge;
   private clientUrl = '';
   private sessionId?: string;
+  private sessionAgent?: string;
   private busy = false;
+  private stopped = false;
 
   constructor(private readonly output: vscode.OutputChannel) {}
 
@@ -60,6 +87,7 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       } else if (m.type === 'new') {
         cancelAllEdits();
         this.sessionId = undefined;
+        this.sessionAgent = undefined;
       }
     });
   }
@@ -80,6 +108,7 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       this.client = new sdkModule.TrueForge({ baseUrl: url, timeoutInSeconds: 600 });
       this.clientUrl = url;
       this.sessionId = undefined;
+      this.sessionAgent = undefined;
     }
     return this.client;
   }
@@ -90,19 +119,76 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       return;
     }
     this.busy = true;
+    this.stopped = false;
     this.post({ type: 'user', text });
     this.post({ type: 'busy', value: true });
 
-    const events = new Map<string, TrueForgeApi.TurnStreamingEvent>();
-    const announced = new Set<string>();
-    const run = { streamed: false };
+    const cfg = vscode.workspace.getConfiguration('forgeCoder');
+    const primary = cfg.get<string>('agentName', 'forge-coder-agent');
+    const fallback = cfg.get<string>('fallbackAgentName', 'forge-coder-agent-fallback');
+    // Keep talking to whichever agent this conversation is already on.
+    const current = this.sessionAgent ?? primary;
+    let triedFallback = false;
 
     try {
+      let result = await this.runTurn(text, current);
+
+      // 1) Temporary problems: retry with a growing delay.
+      const delays = [2000, 6000];
+      let attempt = 0;
+      while (result.error && !result.produced && !this.stopped && isTransient(result.error) && attempt < delays.length) {
+        const wait = delays[attempt];
+        attempt++;
+        this.post({
+          type: 'status',
+          text: `Model problem: ${brief(result.error)}. Retrying in ${wait / 1000}s (attempt ${attempt} of ${delays.length})...`,
+        });
+        await sleep(wait);
+        if (this.stopped) {
+          break;
+        }
+        result = await this.runTurn(text, current);
+      }
+
+      // 2) Still failing: switch to the second configured model automatically.
+      if (result.error && !result.produced && !this.stopped && fallback && fallback !== current) {
+        triedFallback = true;
+        this.post({
+          type: 'status',
+          text: `The main model is not answering (${brief(result.error)}). Switching to the fallback model (agent "${fallback}") automatically...`,
+        });
+        result = await this.runTurn(text, fallback);
+      }
+
+      // 3) Nothing worked: one clear message, nothing left half-done.
+      if (result.error && !this.stopped) {
+        cancelAllEdits();
+        this.output.appendLine(`[panel] giving up: ${result.error}`);
+        this.post({
+          type: 'error',
+          message:
+            `Could not get an answer from the model: ${brief(result.error)}. ` +
+            (triedFallback ? 'The fallback model failed too. ' : '') +
+            'Nothing was changed in your workspace. Check the model and its API key in TrueForge (Settings > Models), then try again.',
+        });
+      }
+    } finally {
+      this.busy = false;
+      this.post({ type: 'busy', value: false });
+    }
+  }
+
+  /** One attempt: stream a turn on the given agent. Never throws; reports the error instead. */
+  private async runTurn(text: string, agentName: string): Promise<RunResult> {
+    const events = new Map<string, TrueForgeApi.TurnStreamingEvent>();
+    const announced = new Set<string>();
+    const run: RunState = { streamed: false };
+    try {
       const client = await this.getClient();
-      if (!this.sessionId) {
-        const agentName = vscode.workspace.getConfiguration('forgeCoder').get<string>('agentName', 'forge-coder-agent');
+      if (!this.sessionId || this.sessionAgent !== agentName) {
         const { data: session } = await client.sessions.create({ agent: { name: agentName } });
         this.sessionId = session.id;
+        this.sessionAgent = agentName;
         this.output.appendLine(`[panel] session ${session.id} on agent ${agentName}`);
       }
       const stream = await client.sessions.createTurnStream(this.sessionId, {
@@ -116,19 +202,19 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       if (/fetch failed|ECONNREFUSED/i.test(msg)) {
         msg = `Could not reach TrueForge at ${this.clientUrl}. Is it running? (${msg})`;
       }
-      this.output.appendLine(`[panel] error: ${msg}`);
-      this.post({ type: 'error', message: msg });
-    } finally {
-      this.busy = false;
-      this.post({ type: 'busy', value: false });
+      run.error = run.error ?? msg;
     }
+    if (run.error) {
+      this.output.appendLine(`[panel] error on agent ${agentName}: ${run.error}`);
+    }
+    return { error: run.error, produced: run.streamed || announced.size > 0 };
   }
 
   private handle(
     event: TrueForgeApi.TurnStreamingEvent,
     events: Map<string, TrueForgeApi.TurnStreamingEvent>,
     announced: Set<string>,
-    run: { streamed: boolean },
+    run: RunState,
   ): void {
     if (!sdk) {
       return;
@@ -145,6 +231,10 @@ export class AgentPanel implements vscode.WebviewViewProvider {
 
     switch (e.type) {
       case 'model.message.delta':
+        if (e.content && e.content.startsWith('[Model Error]')) {
+          run.error = run.error ?? e.content;
+          break;
+        }
         if (e.threadId === 'main' && e.content) {
           run.streamed = true;
           this.post({ type: 'delta', text: e.content });
@@ -170,14 +260,18 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       case 'turn.done':
         if (e.state?.status === 'done') {
           const out = e.state.output?.content;
-          if (!run.streamed && out) {
-            this.post({ type: 'delta', text: out });
+          if (out && out.startsWith('[Model Error]')) {
+            run.error = run.error ?? out;
+          } else {
+            if (!run.streamed && out) {
+              this.post({ type: 'delta', text: out });
+            }
+            this.post({ type: 'status', text: 'Done.' });
           }
-          this.post({ type: 'status', text: 'Done.' });
         } else if (e.state?.status === 'cancelled') {
           this.post({ type: 'status', text: `Stopped (${e.state.reason ?? 'cancelled'}). No unreviewed edits were written.` });
         } else if (e.state?.status === 'error') {
-          this.post({ type: 'error', message: e.state.message ?? 'The run failed.' });
+          run.error = run.error ?? e.state.message ?? 'The run failed.';
         }
         break;
       default:
@@ -209,6 +303,7 @@ export class AgentPanel implements vscode.WebviewViewProvider {
   }
 
   private async stop(): Promise<void> {
+    this.stopped = true;
     cancelAllEdits(); // close any open diff review first so nothing is written
     if (!this.sessionId) {
       return;
