@@ -21,6 +21,16 @@ interface Ev {
   state?: { status: string; reason?: string; message?: string; output?: { content?: string | null } | null };
 }
 
+// The SDK is loaded only when the first message is sent, so a problem in it can never stop the extension from starting.
+let sdk: typeof import('@truefoundry/trueforge-sdk') | undefined;
+
+async function loadSdk(): Promise<typeof import('@truefoundry/trueforge-sdk')> {
+  if (!sdk) {
+    sdk = await import('@truefoundry/trueforge-sdk');
+  }
+  return sdk;
+}
+
 function shorten(s: string, n: number): string {
   const one = s.replace(/\s+/g, ' ').trim();
   return one.length > n ? one.slice(0, n) + '...' : one;
@@ -29,74 +39,20 @@ function shorten(s: string, n: number): string {
 export class AgentPanel implements vscode.WebviewViewProvider {
   static readonly viewType = 'forgeCoder.agentView';
 
-  private readonly chat: AgentChat;
-
-  constructor(private readonly output: vscode.OutputChannel) {
-    this.chat = new AgentChat(output);
-  }
-
-  resolveWebviewView(view: vscode.WebviewView): void {
-    this.output.appendLine('[panel] resolveWebviewView called');
-    try {
-      view.webview.options = { enableScripts: true };
-      this.chat.attach(view.webview);
-      view.onDidDispose(() => this.chat.detach());
-    } catch (error) {
-      const message = error instanceof Error ? error.message.split(/\r?\n/, 1)[0] : 'Unknown webview error';
-      this.output.appendLine(`[panel] failed to initialize sidebar: ${message}`);
-      view.webview.html = AgentChat.errorHtml('Forge Coder could not initialize this view. See the Forge Coder output channel.');
-    }
-  }
-}
-
-export class AgentChat {
-  private webview?: vscode.Webview;
-  private readonly messageListener: vscode.Disposable[] = [];
+  private view?: { webview: vscode.Webview };
   private client?: TrueForge;
-  private sdk?: typeof import('@truefoundry/trueforge-sdk');
   private clientUrl = '';
   private sessionId?: string;
   private busy = false;
 
   constructor(private readonly output: vscode.OutputChannel) {}
 
-  static openEditorPanel(output: vscode.OutputChannel): vscode.WebviewPanel {
-    const panel = vscode.window.createWebviewPanel(
-      'forgeCoder.agentPanel',
-      'Forge Coder Agent',
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    const chat = new AgentChat(output);
-    chat.attach(panel.webview);
-    panel.onDidDispose(() => chat.detach());
-    return panel;
-  }
-
-  static errorHtml(message: string): string {
-    const safeMessage = message.replace(/[&<>"]/g, (character) => {
-      switch (character) {
-        case '&': return '&amp;';
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        default: return '&quot;';
-      }
-    });
-    return `<!DOCTYPE html><html><body style="color:var(--vscode-errorForeground);font-family:var(--vscode-font-family)"><p>${safeMessage}</p></body></html>`;
-  }
-
-  attach(webview: vscode.Webview): void {
-    this.detach();
-    this.webview = webview;
-    try {
-      webview.html = this.html();
-    } catch (error) {
-      const message = error instanceof Error ? error.message.split(/\r?\n/, 1)[0] : 'Unknown webview error';
-      this.output.appendLine(`[panel] failed to render chat UI: ${message}`);
-      webview.html = AgentChat.errorHtml('Forge Coder could not render the chat UI. See the Forge Coder output channel.');
-      return;
-    }
-    this.messageListener.push(webview.onDidReceiveMessage((m: { type: string; text?: string }) => {
+  resolveWebviewView(view: { webview: vscode.Webview }): void {
+    this.output.appendLine('[panel] resolveWebviewView called');
+    this.view = view;
+    view.webview.options = { enableScripts: true };
+    view.webview.html = this.html();
+    view.webview.onDidReceiveMessage((m: { type: string; text?: string }) => {
       if (m.type === 'send' && m.text) {
         void this.send(m.text);
       } else if (m.type === 'stop') {
@@ -105,31 +61,27 @@ export class AgentChat {
         cancelAllEdits();
         this.sessionId = undefined;
       }
-    }));
+    });
   }
 
-  detach(): void {
-    this.messageListener.splice(0).forEach((listener) => listener.dispose());
-    this.webview = undefined;
+  /** Lets editor commands (such as inline edit) send a message as if it was typed in the panel. */
+  submit(text: string): Promise<void> {
+    return this.send(text);
   }
 
   private post(message: Record<string, unknown>): void {
-    void this.webview?.postMessage(message);
+    void this.view?.webview.postMessage(message);
   }
 
   private async getClient(): Promise<TrueForge> {
-    const sdk = this.sdk ?? (this.sdk = await import('@truefoundry/trueforge-sdk'));
     const url = vscode.workspace.getConfiguration('forgeCoder').get<string>('trueForgeUrl', 'http://localhost:8790');
     if (!this.client || url !== this.clientUrl) {
-      this.client = new sdk.TrueForge({ baseUrl: url, timeoutInSeconds: 600 });
+      const sdkModule = await loadSdk();
+      this.client = new sdkModule.TrueForge({ baseUrl: url, timeoutInSeconds: 600 });
       this.clientUrl = url;
       this.sessionId = undefined;
     }
     return this.client;
-  }
-
-  submit(text: string): Promise<void> {
-    return this.send(text);
   }
 
   private async send(text: string): Promise<void> {
@@ -145,18 +97,14 @@ export class AgentChat {
     const announced = new Set<string>();
     const run = { streamed: false };
 
-    let stage: 'connect' | 'agent' | 'turn' = 'connect';
-    let agentName = '';
     try {
       const client = await this.getClient();
       if (!this.sessionId) {
-        stage = 'agent';
-        agentName = vscode.workspace.getConfiguration('forgeCoder').get<string>('agentName', 'forge-coder-agent');
+        const agentName = vscode.workspace.getConfiguration('forgeCoder').get<string>('agentName', 'forge-coder-agent');
         const { data: session } = await client.sessions.create({ agent: { name: agentName } });
         this.sessionId = session.id;
         this.output.appendLine(`[panel] session ${session.id} on agent ${agentName}`);
       }
-      stage = 'turn';
       const stream = await client.sessions.createTurnStream(this.sessionId, {
         input: [{ type: 'user.message', content: text }],
       });
@@ -164,7 +112,10 @@ export class AgentChat {
         this.handle(event, events, announced, run);
       }
     } catch (e) {
-      const msg = this.userFacingError(e, stage, agentName);
+      let msg = e instanceof Error ? e.message : String(e);
+      if (/fetch failed|ECONNREFUSED/i.test(msg)) {
+        msg = `Could not reach TrueForge at ${this.clientUrl}. Is it running? (${msg})`;
+      }
       this.output.appendLine(`[panel] error: ${msg}`);
       this.post({ type: 'error', message: msg });
     } finally {
@@ -179,7 +130,6 @@ export class AgentChat {
     announced: Set<string>,
     run: { streamed: boolean },
   ): void {
-    const sdk = this.sdk;
     if (!sdk) {
       return;
     }
@@ -227,7 +177,7 @@ export class AgentChat {
         } else if (e.state?.status === 'cancelled') {
           this.post({ type: 'status', text: `Stopped (${e.state.reason ?? 'cancelled'}). No unreviewed edits were written.` });
         } else if (e.state?.status === 'error') {
-          this.post({ type: 'error', message: this.errorSummary(e.state.message ?? 'The run failed.') });
+          this.post({ type: 'error', message: e.state.message ?? 'The run failed.' });
         }
         break;
       default:
@@ -246,12 +196,9 @@ export class AgentChat {
       let args = call.function.arguments;
       if (name === 'call_tool') {
         try {
-          const parsed = JSON.parse(args || '{}') as { tool_name?: string; arguments?: unknown };
+          const parsed = JSON.parse(args || '{}') as { tool_name?: string; input?: unknown; arguments?: unknown };
           name = parsed.tool_name ?? name;
-          const rest: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
-          delete rest.mcp_server;
-          delete rest.tool_name;
-          args = JSON.stringify(rest.arguments ?? rest);
+          args = JSON.stringify(parsed.input ?? parsed.arguments ?? {});
         } catch {
           // keep the wrapper name
         }
@@ -267,29 +214,11 @@ export class AgentChat {
       return;
     }
     try {
-      const client = await this.getClient();
-      await client.sessions.cancel(this.sessionId);
+      await (await this.getClient()).sessions.cancel(this.sessionId);
       this.post({ type: 'status', text: 'Stop requested.' });
     } catch (e) {
-      this.post({ type: 'error', message: `Could not cancel the run: ${this.errorSummary(e)}` });
+      this.post({ type: 'error', message: `Could not cancel: ${e instanceof Error ? e.message : String(e)}` });
     }
-  }
-
-  private userFacingError(error: unknown, stage: 'connect' | 'agent' | 'turn', agentName: string): string {
-    const detail = this.errorSummary(error);
-    if (/fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network error/i.test(detail)) {
-      return `Could not reach TrueForge at ${this.clientUrl || 'the configured server URL'}. Make sure TrueForge is running and try again.`;
-    }
-    if (stage === 'agent' && /agent.{0,30}(not found|does not exist|unknown)|(?:not found|does not exist|unknown).{0,30}agent|\b404\b/i.test(detail)) {
-      return `TrueForge agent "${agentName}" was not found. Check the agent name and make sure it is available on the configured server.`;
-    }
-    return `TrueForge ${stage === 'agent' ? 'could not create a session' : stage === 'turn' ? 'run failed' : 'request failed'}: ${detail}`;
-  }
-
-  private errorSummary(error: unknown): string {
-    const raw = error instanceof Error ? error.message : String(error);
-    const firstLine = raw.split(/\r?\n/, 1)[0].trim();
-    return (firstLine || 'Unknown error').slice(0, 240);
   }
 
   private html(): string {
