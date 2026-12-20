@@ -24,7 +24,7 @@
         "title": "Forge: Open Agent Panel"
       },
       { "command": "forge-coder.showMcpInfo", "title": "Forge: Show MCP Connection Info" },
-  { "command": "forge-coder.undoLastChange", "title": "Forge: Undo Last Agent Change" }, { "command": "forge-coder.openAgent", "title": "Forge: Open Agent Panel" }
+  { "command": "forge-coder.undoLastChange", "title": "Forge: Undo Last Agent Change" }, { "command": "forge-coder.openAgent", "title": "Forge: Open Agent Panel" }, { "command": "forge-coder.inlineEdit", "title": "Forge: Edit Selection" }
 
     ],
     "configuration": {
@@ -37,6 +37,9 @@
         }
       }
     },
+    "keybindings": [
+      { "command": "forge-coder.inlineEdit", "key": "ctrl+alt+k", "mac": "cmd+alt+k", "when": "editorHasSelection" }
+    ],
     "viewsContainers": {
   "activitybar": [
     { "id": "forgeCoder", "title": "Forge Coder", "icon": "$(sparkle)" }

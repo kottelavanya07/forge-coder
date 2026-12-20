@@ -128,6 +128,10 @@ export class AgentChat {
     return this.client;
   }
 
+  submit(text: string): Promise<void> {
+    return this.send(text);
+  }
+
   private async send(text: string): Promise<void> {
     if (this.busy) {
       this.post({ type: 'error', message: 'A run is already in progress. Press Stop first.' });
