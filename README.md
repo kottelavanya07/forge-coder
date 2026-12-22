@@ -1,71 +1,70 @@
-# forge-coder README
+# Forge Coder: a coding agent for VS Code on TrueForge
 
-This is the README for your extension "forge-coder". After writing up a brief description, we recommend including the following sections.
+A VS Code extension whose agent loop runs on [TrueForge](https://github.com/truefoundry/trueforge) in local mode. The extension is only a TrueForge client: it creates sessions and sends turns through `@truefoundry/trueforge-sdk` and renders the streamed events. It never calls a model provider directly.
 
-## Features
+## Starting point
+Built from scratch with the `yo code` TypeScript scaffold. No upstream fork, no upstream agent loop.
 
-Describe specific features of your extension including screenshots of your extension in action. Image paths are relative to this README file.
+## What it does
+- **Inline edit** (`Ctrl+Alt+K` on a selection): you type an instruction, the agent proposes an edit, and a diff opens in the editor with a per-hunk checklist.
+- **Agent mode** (`Forge: Open Agent Panel`): one request drives a TrueForge agent through a tool loop (find, read, edit, run tests). The agent decides which files to read and change.
+- **Context assembly**: `repo_map` (compact map of the repo, size-budgeted), ranked and size-budgeted `search_code`, `find_symbol`, `outline_file`, and line-range `read_file`. TrueForge's deferred tool loading keeps the tool definitions out of the context until needed.
+- **Diff review and undo**: `propose_edit` never writes silently. You accept or reject each hunk; accepted hunks are applied as one undoable edit, and `Forge: Undo Last Agent Change` restores the previous file. Edits that would leave a Python file with a syntax error are rejected before you see them.
+- **Streaming and cancellation**: text and tool calls stream into the panel. **Stop** cancels the TrueForge run and closes any open review, so no half-applied edits.
+- **Resilience**: on a model error the panel retries with backoff, then switches automatically to a second configured agent (a second model). If both fail it shows one clear message and changes nothing.
+- **Terminal commands**: `run_command` runs one command (for example `pytest`) only after you click **Run**. Commands that write files, use the network or change git state are blocked.
 
-For example if there is an image subfolder under your extension project workspace:
+## How the extension talks to TrueForge
+The extension starts a local MCP server (Streamable HTTP on `127.0.0.1:7777/mcp`, bearer token) that exposes the editor tools `repo_map`, `list_files`, `read_file`, `search_code`, `find_symbol`, `outline_file`, `propose_edit` and `run_command`. TrueForge connects to it as an MCP server named `forge-editor`; the agent calls the tools. The agent definition is in `agents/` (`instructions.md`, plus the raw export `agents-export.json`).
 
-\!\[feature X\]\(images/feature-x.png\)
+## Setup from a clean clone
+Requirements: Node 22.14+, Python 3.10+, Git, VS Code. Windows PowerShell commands are shown.
 
-> Tip: Many popular extensions utilize animations. This is an excellent way to show off your extension! We recommend short, focused animations that are easy to follow.
+1. Test repository (pinned):
+   ```
+   git clone https://github.com/pallets/flask
+   cd flask
+   git checkout 3.1.3
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install -e . pytest
+   ```
+2. Build the extension:
+   ```
+   git clone <<this repository URL>> forge-coder
+   cd forge-coder
+   npm install
+   npm run compile
+   ```
+3. Start TrueForge in local mode (the script allows the localhost MCP server and keeps its data in `.trueforge-data/`):
+   ```
+   .\start-trueforge.ps1
+   ```
+   Open http://localhost:8790.
+4. In TrueForge, add a model under **Settings > Models** (see `forge.config.example.json`; keys are entered only in TrueForge). Add a second model from a different provider for the fallback.
+5. Start the extension on the Flask folder:
+   ```
+   code -n --extensionDevelopmentPath="<path>\forge-coder" "<path>\flask"
+   ```
+6. Copy the token: `Ctrl+Shift+P` > **Forge: Show MCP Connection Info** > **Copy Token**. In TrueForge: **Settings > Connectors**, add an MCP server `forge-editor`, URL `http://127.0.0.1:7777/mcp`, header `Authorization: Bearer <token>`.
+7. In TrueForge create two agents with all `forge-editor` tools enabled and the instructions in `agents/instructions.md`: `forge-coder-agent` (main model) and `forge-coder-agent-fallback` (a model from a different provider).
+8. In VS Code: `Ctrl+Shift+P` > **Forge: Open Agent Panel**, or select code and press `Ctrl+Alt+K`.
 
-## Requirements
+Settings (optional): `forgeCoder.agentName`, `forgeCoder.fallbackAgentName`, `forgeCoder.trueForgeUrl`, `forgeCoder.mcpPort`.
 
-If you have any requirements or dependencies, add a section describing those and how to install and configure them.
+## Switching models
+Models live in TrueForge (**Settings > Models**). Change the model of an agent in **Agents > Edit**; the extension does not change. The fallback is the second agent.
 
-## Extension Settings
+## Models used
+<<Fill in: each model, where it ran, approximate cost. Example: Gemini (gemini-flash-latest) through TrueForge's google-gemini provider on the free tier, about $0; a local Qwen2.5 3B model through Ollama as a fallback, $0.>>
 
-Include if your extension adds any VS Code settings through the `contributes.configuration` extension point.
+No API key is stored in this repository.
 
-For example:
+## Known limitations
+- The diff review runs inside the `propose_edit` tool call. TrueForge's own tool-approval events do not drive it yet.
+- The syntax check covers Python files only.
+- Free-tier models can be rate limited or overloaded; small local models are weak at multi-file edits.
+- `@file` / `@symbol` mentions are not implemented yet; context comes from the agent's own retrieval tools.
 
-This extension contributes the following settings:
-
-* `myExtension.enable`: Enable/disable this extension.
-* `myExtension.thing`: Set to `blah` to do something.
-
-## Known Issues
-
-Calling out known issues can help limit users opening duplicate issues against your extension.
-
-## Release Notes
-
-Users appreciate release notes as you update your extension.
-
-### 1.0.0
-
-Initial release of ...
-
-### 1.0.1
-
-Fixed issue #.
-
-### 1.1.0
-
-Added features X, Y, and Z.
-
----
-
-## Following extension guidelines
-
-Ensure that you've read through the extensions guidelines and follow the best practices for creating your extension.
-
-* [Extension Guidelines](https://code.visualstudio.com/api/references/extension-guidelines)
-
-## Working with Markdown
-
-You can author your README using Visual Studio Code. Here are some useful editor keyboard shortcuts:
-
-* Split the editor (`Cmd+\` on macOS or `Ctrl+\` on Windows and Linux).
-* Toggle preview (`Shift+Cmd+V` on macOS or `Shift+Ctrl+V` on Windows and Linux).
-* Press `Ctrl+Space` (Windows, Linux, macOS) to see a list of Markdown snippets.
-
-## For more information
-
-* [Visual Studio Code's Markdown Support](http://code.visualstudio.com/docs/languages/markdown)
-* [Markdown Syntax Reference](https://help.github.com/articles/markdown-basics/)
-
-**Enjoy!**
+## Licence
+MIT (see `LICENSE`).
