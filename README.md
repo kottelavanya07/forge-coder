@@ -64,7 +64,7 @@ No API key is stored in this repository.
 - The diff review runs inside the `propose_edit` tool call. TrueForge's own tool-approval events do not drive it yet.
 - The syntax check covers Python files only.
 - Free-tier models can be rate limited or overloaded; small local models are weak at multi-file edits.
-- `@file` / `@symbol` mentions are not implemented yet; context comes from the agent's own retrieval tools.
+- - **@mentions**: type `@` in the panel to pick a file or symbol (autocomplete). Each mention is read from the workspace and attached to your message within a 12,000-character budget (6,000 per file, 3,500 per symbol); the panel shows what was attached and what was cut by the budget.
 
 ## Licence
 MIT (see `LICENSE`).
