@@ -1,4 +1,4 @@
-﻿import * as vscode from 'vscode';
+import * as vscode from 'vscode';
 import * as path from 'path';
 import { startMcpServer, McpHandle } from './mcpServer';
 import { registerReview } from './review';
@@ -9,7 +9,7 @@ let mcp: McpHandle | undefined;
 export async function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('Forge Coder');
   context.subscriptions.push(output);
-  output.appendLine('Forge Coder build: v7 (inline edit, run_command, port 7777)');
+  output.appendLine('Forge Coder build: v8 (resume after errors, read budget, port 7777)');
   registerReview(context);
 
   const agentPanel = new AgentPanel(output);
@@ -75,6 +75,7 @@ export async function activate(context: vscode.ExtensionContext) {
           'new_text must keep every line you are not changing. Do not edit any other file. After the call, report the tool result in one sentence.',
       ].join('\n');
       openAgentPanel();
+      agentPanel.newChat();
       void agentPanel.submit(message);
     }),
   );

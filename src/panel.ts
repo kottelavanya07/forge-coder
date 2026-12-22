@@ -52,7 +52,7 @@ function brief(msg: string): string {
 
 /** Problems that may go away by themselves: worth a retry. An invalid key (401/403) is not one of them. */
 function isTransient(msg: string): boolean {
-  return /\b(429|5\d\d)\b|rate limit|quota|too many|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|overloaded|unavailable|unable to verify|certificate|cannot connect/i.test(
+  return /\b(429|5\d\d)\b|rate limit|quota|too many|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|overloaded|unavailable|high demand|unable to verify|certificate|cannot connect/i.test(
     msg,
   );
 }
@@ -71,6 +71,8 @@ export class AgentPanel implements vscode.WebviewViewProvider {
   private sessionAgent?: string;
   private busy = false;
   private stopped = false;
+  private textBuffer = '';
+  private resumeText?: string;
 
   constructor(private readonly output: vscode.OutputChannel) {}
 
@@ -85,11 +87,17 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       } else if (m.type === 'stop') {
         void this.stop();
       } else if (m.type === 'new') {
-        cancelAllEdits();
-        this.sessionId = undefined;
-        this.sessionAgent = undefined;
+        this.newChat();
       }
     });
+  }
+
+  /** Starts a fresh conversation, so the next request begins on the main agent again. */
+  newChat(): void {
+    cancelAllEdits();
+    this.sessionId = undefined;
+    this.sessionAgent = undefined;
+    this.resumeText = undefined;
   }
 
   /** Lets editor commands (such as inline edit) send a message as if it was typed in the panel. */
@@ -97,7 +105,32 @@ export class AgentPanel implements vscode.WebviewViewProvider {
     return this.send(text);
   }
 
+  /** Mirrors everything the panel shows into the "Forge Coder" output, so a run can be copied and kept. */
+  private log(m: Record<string, unknown>): void {
+    const type = String(m.type);
+    const flush = () => {
+      if (this.textBuffer) {
+        this.output.appendLine(`[panel] agent said: ${this.textBuffer.replace(/\s+/g, ' ').slice(0, 800)}`);
+        this.textBuffer = '';
+      }
+    };
+    if (type === 'busy') {
+      if (m.value === false) {
+        flush();
+      }
+      return;
+    }
+    if (type === 'delta') {
+      this.textBuffer += String(m.text ?? '');
+      return;
+    }
+    flush();
+    const body = m.text ?? m.message ?? m.content ?? (m.name ? `${String(m.name)} ${String(m.args ?? '')}` : '');
+    this.output.appendLine(`[panel] ${type}: ${String(body).slice(0, 400)}`);
+  }
+
   private post(message: Record<string, unknown>): void {
+    this.log(message);
     void this.view?.webview.postMessage(message);
   }
 
@@ -131,17 +164,25 @@ export class AgentPanel implements vscode.WebviewViewProvider {
     let triedFallback = false;
 
     try {
+      const startedAt = Date.now();
       let result = await this.runTurn(text, current);
 
-      // 1) Temporary problems: retry with a growing delay.
-      const delays = [2000, 6000];
+      // 1) Temporary problems: retry with a growing delay. If the agent had already made progress,
+      //    the retry resumes the same conversation instead of starting over.
+      const delays = [2000, 6000, 15000];
       let attempt = 0;
-      while (result.error && !result.produced && !this.stopped && isTransient(result.error) && attempt < delays.length) {
+      while (
+        result.error &&
+        !this.stopped &&
+        isTransient(result.error) &&
+        attempt < delays.length &&
+        (result.produced || Date.now() - startedAt < 20000)
+      ) {
         const wait = delays[attempt];
         attempt++;
         this.post({
           type: 'status',
-          text: `Model problem: ${brief(result.error)}. Retrying in ${wait / 1000}s (attempt ${attempt} of ${delays.length})...`,
+          text: `Model problem: ${brief(result.error)}. ${result.produced ? 'Resuming' : 'Retrying'} in ${wait / 1000}s (attempt ${attempt} of ${delays.length})...`,
         });
         await sleep(wait);
         if (this.stopped) {
@@ -150,7 +191,7 @@ export class AgentPanel implements vscode.WebviewViewProvider {
         result = await this.runTurn(text, current);
       }
 
-      // 2) Still failing: switch to the second configured model automatically.
+      // 2) Still failing without any progress: switch to the second configured model automatically.
       if (result.error && !result.produced && !this.stopped && fallback && fallback !== current) {
         triedFallback = true;
         this.post({
@@ -169,7 +210,8 @@ export class AgentPanel implements vscode.WebviewViewProvider {
           message:
             `Could not get an answer from the model: ${brief(result.error)}. ` +
             (triedFallback ? 'The fallback model failed too. ' : '') +
-            'Nothing was changed in your workspace. Check the model and its API key in TrueForge (Settings > Models), then try again.',
+            'Nothing was changed in your workspace. Check the model and its API key in TrueForge (Settings > Models), or wait a few minutes if the provider is busy, then try again' +
+            (result.produced ? ' (type "continue" to resume this conversation).' : '.'),
         });
       }
     } finally {
@@ -183,16 +225,21 @@ export class AgentPanel implements vscode.WebviewViewProvider {
     const events = new Map<string, TrueForgeApi.TurnStreamingEvent>();
     const announced = new Set<string>();
     const run: RunState = { streamed: false };
+    this.post({ type: 'status', text: `Using agent "${agentName}"` });
     try {
       const client = await this.getClient();
+      let content = text;
       if (!this.sessionId || this.sessionAgent !== agentName) {
         const { data: session } = await client.sessions.create({ agent: { name: agentName } });
         this.sessionId = session.id;
         this.sessionAgent = agentName;
         this.output.appendLine(`[panel] session ${session.id} on agent ${agentName}`);
+      } else if (this.resumeText) {
+        content = this.resumeText;
       }
+      this.resumeText = undefined;
       const stream = await client.sessions.createTurnStream(this.sessionId, {
-        input: [{ type: 'user.message', content: text }],
+        input: [{ type: 'user.message', content }],
       });
       for await (const event of stream) {
         this.handle(event, events, announced, run);
@@ -204,10 +251,16 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       }
       run.error = run.error ?? msg;
     }
+    const produced = run.streamed || announced.size > 0;
     if (run.error) {
       this.output.appendLine(`[panel] error on agent ${agentName}: ${run.error}`);
+      if (produced) {
+        this.resumeText =
+          'Your previous attempt was interrupted by a temporary model error. Continue the task from where you stopped. ' +
+          'Do not repeat searches or reads you already did, and do not resend edits that were already sent.';
+      }
     }
-    return { error: run.error, produced: run.streamed || announced.size > 0 };
+    return { error: run.error, produced };
   }
 
   private handle(
@@ -297,7 +350,6 @@ export class AgentPanel implements vscode.WebviewViewProvider {
           // keep the wrapper name
         }
       }
-      this.output.appendLine(`[panel] tool call ${name}`);
       this.post({ type: 'tool', name, args: shorten(args, 160) });
     }
   }

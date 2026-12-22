@@ -16,6 +16,11 @@ import { runCommandWithApproval } from './commands';
 import { registerReview } from './review';
 import { searchRanked, repoMap } from './context';
 const MAX_OUTPUT_CHARS = 20000;
+
+// Read-only calls allowed in a row before the agent must start editing (keeps runs short and cheap).
+const MAX_READ_CALLS = 16;
+let readCalls = 0;
+let lastCallAt = 0;
 const DEFAULT_READ_LINES = 400;
 const IGNORE_GLOB =
   '**/{node_modules,.git,.venv,venv,__pycache__,.tox,.mypy_cache,.pytest_cache,.ruff_cache,dist,build}/**';
@@ -190,6 +195,29 @@ function buildServer(log: vscode.OutputChannel): McpServer {
   const run = async (name: string, args: unknown, fn: () => Promise<ToolResult>): Promise<ToolResult> => {
     log.appendLine(`[tool] ${name} ${JSON.stringify(args)}`);
     try {
+      const now = Date.now();
+      if (now - lastCallAt > 180000) {
+        readCalls = 0;
+      }
+      lastCallAt = now;
+      if (name === 'propose_edit') {
+        readCalls = 0;
+      } else if (name !== 'run_command') {
+        readCalls++;
+        if (readCalls > MAX_READ_CALLS) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Read budget reached: you have used ' +
+                  MAX_READ_CALLS +
+                  ' read-only calls without editing. Stop exploring. Make your propose_edit calls now with what you already know (one call per file: implementation, registration, tests, docs).',
+              },
+            ],
+          };
+        }
+      }
       const result = await fn();
       const notes = takeFailureNotes();
       if (notes.length > 0) {
