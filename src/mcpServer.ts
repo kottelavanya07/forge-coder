@@ -196,7 +196,7 @@ function buildServer(log: vscode.OutputChannel): McpServer {
     log.appendLine(`[tool] ${name} ${JSON.stringify(args)}`);
     try {
       const now = Date.now();
-      if (now - lastCallAt > 180000) {
+      if (now - lastCallAt > 1800000) {
         readCalls = 0;
       }
       lastCallAt = now;
