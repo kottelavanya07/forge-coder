@@ -1,7 +1,7 @@
 // Forge Coder - diff review for agent edits (v4: queued reviews, no tool timeout).
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { structuredPatch } from 'diff';
+import { diffLines } from 'diff';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 
@@ -14,6 +14,7 @@ interface Hunk {
   index: number;
   oldStart: number;
   oldLines: number;
+  startIdx: number;
   removed: string[];
   added: string[];
 }
@@ -106,7 +107,7 @@ function pythonPath(): string {
 }
 
 /** Short error text if the code is not valid Python; undefined if it is valid (or Python is unavailable). */
-function checkPythonSyntax(code: string): Promise<string | undefined> {
+export function checkPythonSyntax(code: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     const child = execFile(
       pythonPath(),
@@ -125,42 +126,64 @@ function checkPythonSyntax(code: string): Promise<string | undefined> {
     child.stdin?.end(code);
   });
 }
-function computeHunks(original: string, proposed: string): Hunk[] {
-  const patch = structuredPatch('original', 'proposed', original, proposed, '', '', { context: 0 });
-  return patch.hunks.map((h, index) => ({
-    index,
-    oldStart: h.oldStart,
-    oldLines: h.oldLines,
-    removed: h.lines.filter((l) => l.startsWith('-')).map((l) => l.slice(1)),
-    added: h.lines.filter((l) => l.startsWith('+')).map((l) => l.slice(1)),
-  }));
+/** Groups the changed lines into hunks by walking the line diff, so every hunk knows exactly where it starts. */
+export function computeHunks(original: string, proposed: string): Hunk[] {
+  const hunks: Hunk[] = [];
+  let oldIdx = 0;
+  let current: Hunk | undefined;
+  const linesOf = (value: string): string[] => {
+    const l = value.split('\n');
+    if (l[l.length - 1] === '') {
+      l.pop();
+    }
+    return l;
+  };
+  for (const part of diffLines(original, proposed)) {
+    const lines = linesOf(part.value);
+    if (part.added || part.removed) {
+      if (!current) {
+        current = { index: hunks.length, oldStart: oldIdx + 1, oldLines: 0, startIdx: oldIdx, removed: [], added: [] };
+        hunks.push(current);
+      }
+      if (part.removed) {
+        current.removed.push(...lines);
+        current.oldLines += lines.length;
+        oldIdx += lines.length;
+      } else {
+        current.added.push(...lines);
+      }
+    } else {
+      current = undefined;
+      oldIdx += lines.length;
+    }
+  }
+  return hunks;
 }
 
-function applyHunks(original: string, hunks: Hunk[], accepted: Set<number>): string {
+/** Rebuilds the file taking only the accepted hunks; rejected hunks keep the original lines. */
+export function applyHunks(original: string, hunks: Hunk[], accepted: Set<number>): string {
   const lines = original.split('\n');
   const out: string[] = [];
   let cursor = 0;
   for (const h of hunks) {
-    const start = h.oldLines === 0 ? h.oldStart : h.oldStart - 1;
-    out.push(...lines.slice(cursor, start));
+    out.push(...lines.slice(cursor, h.startIdx));
     if (accepted.has(h.index)) {
       out.push(...h.added);
     } else {
-      out.push(...lines.slice(start, start + h.oldLines));
+      out.push(...lines.slice(h.startIdx, h.startIdx + h.oldLines));
     }
-    cursor = start + h.oldLines;
+    cursor = h.startIdx + h.oldLines;
   }
   out.push(...lines.slice(cursor));
   return out.join('\n');
 }
-
 interface HunkItem extends vscode.QuickPickItem {
   index: number;
 }
 
 function describeHunk(h: Hunk): HunkItem {
   const first = (h.added[0] ?? h.removed[0] ?? '').trim().slice(0, 90);
-  const where = h.oldLines === 0 ? `after line ${h.oldStart}` : `lines ${h.oldStart}-${h.oldStart + h.oldLines - 1}`;
+  const where = h.oldLines === 0 ? `after line ${h.startIdx}` : `lines ${h.oldStart}-${h.oldStart + h.oldLines - 1}`;
   return {
     index: h.index,
     label: `Hunk ${h.index + 1} - ${where}`,

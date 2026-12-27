@@ -52,7 +52,7 @@ function brief(msg: string): string {
 }
 
 /** Problems that may go away by themselves: worth a retry. An invalid key (401/403) is not one of them. */
-function isTransient(msg: string): boolean {
+export function isTransient(msg: string): boolean {
   return /\b(429|5\d\d)\b|rate limit|quota|too many|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|overloaded|unavailable|high demand|unable to verify|certificate|cannot connect/i.test(
     msg,
   );
