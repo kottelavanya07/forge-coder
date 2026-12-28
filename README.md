@@ -55,7 +55,7 @@ Built for the TrueFoundry **Forge-a-thon** (Techfest 2026-27). Test repository: 
 | `agents/` | Agent instructions (`instructions.md`) and the raw TrueForge export |
 | `start-trueforge.ps1` | Starts TrueForge in local mode with the settings this project needs |
 | `forge.config.example.json` | Example model configuration (no keys) |
-
+| `eval/` | Evaluation harness: `tasks.json`, `checks/`, `run-eval.mjs` |
 ---
 
 ## 2. Features
@@ -359,7 +359,13 @@ code -n --extensionDevelopmentPath="<path>\forge-coder" "<path>\flask"
 
 **Live safety checks.** With the extension running: a protected path (`.git/config`) was refused, a secret file (`.env`) was refused, `read-only` mode refused edits, and **Revert Last Agent Run** removed a file the agent had created.
 
-**Not measured yet.** There is no automated benchmark across many tasks, so no success rate, latency or token statistics are reported. During development a multi-file run needed roughly 25 to 35 model requests, and the free Gemini tier allows about 20 per model per day, which is the main practical limit.
+**Evaluation harness.** `npm run eval` runs a suite of tasks (`eval/tasks.json`, currently 8 tasks: single-file edits, a new file, a method on a class, a rename across files, and the competition's `flask config` task). For each task it resets the test repository, sends the instruction to the TrueForge agent, lets the extension apply the edits (evaluation mode, see below), runs a check script (`eval/checks/`) and the existing regression tests, and records success, test pass rate, latency, tool calls, model requests and tokens or cost. Results go to `eval/results/<time>/` as `results.csv`, `results.json` and `summary.md`.
+
+- `npm run eval -- --repo <flask folder> --baseline` needs no model: it verifies that every check **fails on a clean repository** and that the regression tests pass. Result: all 8 checks fail on a clean repo as they must, and the regression tests pass.
+- `npm run eval -- --repo <flask folder> --only t01,t02` runs real tasks. **Evaluation mode** (`forgeCoder.evalAutoAccept`, off by default, with a warning when on) applies edits and runs commands without asking, so a run can go unattended; protected paths, secret files, permission modes and the command deny-list still apply.
+- <<Results: add the real numbers after your first runs, with the sample size, for example "3 of 3 attempted tasks passed with gemini-flash-latest; the free tier stopped the remaining tasks". If no real run has happened yet, write: "No model results are reported yet: the free-tier request limits (about 20 per model per day) stopped full runs."
+
+The harness was built so more tasks can be added by writing an entry in `tasks.json` and a check script. 8 tasks is a starting point, not a benchmark of 50 to 100 tasks.
 
 ---
 
@@ -368,7 +374,7 @@ code -n --extensionDevelopmentPath="<path>\forge-coder" "<path>\flask"
 - **The review runs inside the tool call.** `propose_edit` waits for your per-hunk decision itself. TrueForge's own tool-approval events do not drive it yet. If you do not decide within about 25 seconds, the agent is told the diff is waiting and continues.
 - **The review queue lives in the extension window.** Reloading the window loses reviews that are queued but not yet accepted; the agent has to resend them.
 - **No real isolation.** Safety rests on permission checks and human review, not on a container or sandbox.
-- **No automated evaluation.** Results come from hand-run tasks and the unit tests.
+- **Small evaluation set.** The harness exists, but it has 8 tasks and its results depend on model quota; there is no 50 to 100 task benchmark.
 - **The failure paths are partly tested.** The logic is unit-tested; retries, resume and fallback were observed in real runs, but there is no automated end-to-end test with a faulty model.
 - **The syntax check covers Python only.**
 - **Free-tier models are the bottleneck.** Daily limits (about 20 requests per model on the free Gemini tier), 503 overloads and OpenRouter free-model limits interrupted runs repeatedly. Small local models (3B) are too weak for multi-file edits.
