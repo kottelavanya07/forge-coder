@@ -2,6 +2,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { diffLines } from 'diff';
+import { checkEditAllowed, currentRunId, evalAutoAccept } from './safety';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 
@@ -45,6 +46,7 @@ class VirtualProvider implements vscode.TextDocumentContentProvider {
 interface Snapshot {
   uri: vscode.Uri;
   before: string | null;
+  run: number;
 }
 const undoStack: Snapshot[] = [];
 
@@ -70,6 +72,7 @@ export function registerReview(context: vscode.ExtensionContext): void {
     vscode.workspace.registerTextDocumentContentProvider(ORIGINAL_SCHEME, provider),
     vscode.workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, provider),
     vscode.commands.registerCommand('forge-coder.undoLastChange', undoLastChange),
+    vscode.commands.registerCommand('forge-coder.revertRun', revertLastRun),
   );
 }
 
@@ -194,6 +197,9 @@ function describeHunk(h: Hunk): HunkItem {
 }
 
 function pickHunks(items: HunkItem[], title: string, signal?: AbortSignal): Promise<number[] | undefined> {
+  if (evalAutoAccept()) {
+    return Promise.resolve(items.map((i) => i.index));
+  }
   return new Promise((resolve) => {
     const qp = vscode.window.createQuickPick<HunkItem>();
     qp.canSelectMany = true;
@@ -327,7 +333,7 @@ async function runReview(uri: vscode.Uri, rel: string, edits: EditSpec[], signal
   const saved = await vscode.workspace.openTextDocument(uri);
   await saved.save();
   await vscode.window.showTextDocument(saved, { preview: false, preserveFocus: true });
-  undoStack.push({ uri, before: exists ? originalRaw : null });
+  undoStack.push({ uri, before: exists ? originalRaw : null, run: currentRunId() });
 
   const rejected = hunks.filter((h) => !accepted.has(h.index));
   let msg = `Applied ${accepted.size} of ${hunks.length} hunk(s) to ${rel} and saved the file.`;
@@ -350,6 +356,10 @@ export async function proposeEdit(
   signal?: AbortSignal,
 ): Promise<string> {
   // Validate right away so the agent gets immediate errors for bad edits.
+  const refusal = checkEditAllowed(rel, edits.length);
+  if (refusal) {
+    throw new Error(refusal);
+  }
   const first = await prepare(uri, rel, edits);
   if (typeof first === 'string') {
     return first;
@@ -413,4 +423,43 @@ export async function undoLastChange(): Promise<void> {
     await doc.save();
   }
   void vscode.window.showInformationMessage(`Forge Coder: undid the last agent change to ${path.basename(last.uri.fsPath)}.`);
+}
+
+
+/** Restores every file the agent changed in its last run (a run is one request in the panel, or one inline edit). */
+export async function revertLastRun(): Promise<void> {
+  if (undoStack.length === 0) {
+    void vscode.window.showInformationMessage('Forge Coder: nothing to revert.');
+    return;
+  }
+  const run = undoStack[undoStack.length - 1].run;
+  const items = undoStack.filter((s) => s.run === run);
+  const names = [...new Set(items.map((s) => path.basename(s.uri.fsPath)))].join(', ');
+  const choice = await vscode.window.showWarningMessage(
+    `Revert everything the agent changed in its last run? (${items.length} change(s): ${names})`,
+    { modal: true },
+    'Revert',
+  );
+  if (choice !== 'Revert') {
+    return;
+  }
+  for (let i = undoStack.length - 1; i >= 0; i--) {
+    if (undoStack[i].run !== run) {
+      continue;
+    }
+    const snap = undoStack.splice(i, 1)[0];
+    const edit = new vscode.WorkspaceEdit();
+    if (snap.before === null) {
+      edit.deleteFile(snap.uri, { ignoreIfNotExists: true });
+    } else {
+      const doc = await vscode.workspace.openTextDocument(snap.uri);
+      edit.replace(snap.uri, fullRange(doc), snap.before);
+    }
+    await vscode.workspace.applyEdit(edit);
+    if (snap.before !== null) {
+      const doc = await vscode.workspace.openTextDocument(snap.uri);
+      await doc.save();
+    }
+  }
+  void vscode.window.showInformationMessage(`Forge Coder: reverted ${items.length} change(s) from the last run.`);
 }

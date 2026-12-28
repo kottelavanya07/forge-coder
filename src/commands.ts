@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { exec } from 'child_process';
+import { commandBlockReason, evalAutoAccept } from './safety';
 
 const MAX_OUTPUT_CHARS = 6000;
 const TIMEOUT_MS = 120000;
@@ -35,6 +36,9 @@ const BLOCKED: { re: RegExp; why: string }[] = [
 ];
 
 function askUser(cmd: string, signal?: AbortSignal): Promise<'run' | 'deny' | 'timeout'> {
+  if (evalAutoAccept()) {
+    return Promise.resolve('run');
+  }
   return new Promise((resolve) => {
     let done = false;
     let timer: NodeJS.Timeout | undefined;
@@ -112,6 +116,10 @@ export async function runCommandWithApproval(command: string, signal?: AbortSign
   }
   if (cmd.length > 500) {
     throw new Error('Command is too long (500 characters at most). Run one short command at a time.');
+  }
+  const modeBlock = commandBlockReason();
+  if (modeBlock) {
+    return modeBlock;
   }
   const blocked = BLOCKED.find((b) => b.re.test(cmd));
   if (blocked) {

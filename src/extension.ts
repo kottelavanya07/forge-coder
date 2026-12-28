@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { startMcpServer, McpHandle } from './mcpServer';
 import { registerReview } from './review';
+import { evalAutoAccept } from './safety';
 import { AgentPanel } from './panel';
 
 let mcp: McpHandle | undefined;
@@ -9,8 +10,12 @@ let mcp: McpHandle | undefined;
 export async function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('Forge Coder');
   context.subscriptions.push(output);
-  output.appendLine('Forge Coder build: v8 (resume after errors, read budget, port 7777)');
+  output.appendLine('Forge Coder build: v10 (evaluation mode, port 7777)');
   registerReview(context);
+  if (evalAutoAccept()) {
+    output.appendLine('EVAL MODE: edits are applied automatically and commands run without asking. Turn forgeCoder.evalAutoAccept off when you are done.');
+    void vscode.window.showWarningMessage('Forge Coder: EVAL MODE is on. Edits are applied WITHOUT review and commands run WITHOUT asking.');
+  }
 
   const agentPanel = new AgentPanel(output);
   let editorPanel: vscode.WebviewPanel | undefined;

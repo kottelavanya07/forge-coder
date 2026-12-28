@@ -7,12 +7,15 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as http from 'http';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
 import express from 'express';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { proposeEdit, takeFailureNotes } from './review';
 import { runCommandWithApproval } from './commands';
+import { beginRun, evalAutoAccept, isSecretFile } from './safety';
 import { registerReview } from './review';
 import { searchRanked, repoMap } from './context';
 const MAX_OUTPUT_CHARS = 20000;
@@ -21,6 +24,13 @@ const MAX_OUTPUT_CHARS = 20000;
 const MAX_READ_CALLS = 16;
 let readCalls = 0;
 let lastCallAt = 0;
+
+/** Evaluation mode: called between tasks so each task starts with fresh per-run counters. */
+export function resetEvalState(): void {
+  readCalls = 0;
+  lastCallAt = 0;
+  beginRun();
+}
 const DEFAULT_READ_LINES = 400;
 const IGNORE_GLOB =
   '**/{node_modules,.git,.venv,venv,__pycache__,.tox,.mypy_cache,.pytest_cache,.ruff_cache,dist,build}/**';
@@ -54,6 +64,10 @@ function resolveInWorkspace(relPath: string): vscode.Uri {
   const rel = path.relative(root, abs);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`Path is outside the workspace: ${relPath}`);
+  }
+  const relPosix = rel.split(path.sep).join('/');
+  if (isSecretFile(relPosix)) {
+    throw new Error(`${relPosix} looks like a secret file (keys, passwords, .env). Agents may not read or change it.`);
   }
   return vscode.Uri.file(abs);
 }
@@ -386,6 +400,20 @@ export async function startMcpServer(
     }
   });
 
+  const evalFile = path.join(os.tmpdir(), 'forge-coder-eval.json');
+  if (evalAutoAccept()) {
+    // Evaluation mode only: lets the evaluation script find this server and reset the counters between tasks.
+    fs.writeFileSync(evalFile, JSON.stringify({ url: `http://127.0.0.1:${port}/mcp`, token }));
+  }
+  app.post('/eval/reset', (req, res) => {
+    if (!evalAutoAccept() || req.headers.authorization !== `Bearer ${token}`) {
+      res.status(403).json({ error: 'forbidden' });
+      return;
+    }
+    resetEvalState();
+    res.json({ ok: true });
+  });
+
   const notAllowed = (_req: express.Request, res: express.Response) => {
     res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
   };
@@ -406,6 +434,13 @@ export async function startMcpServer(
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     token,
-    dispose: () => httpServer.close(),
+    dispose: () => {
+      httpServer.close();
+      try {
+        fs.unlinkSync(evalFile);
+      } catch {
+        // the file may not exist
+      }
+    },
   };
 }

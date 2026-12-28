@@ -7,3 +7,5 @@ node_modules
 .trueforge-data/
 
 out-unit/
+
+eval/results/

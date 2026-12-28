@@ -1,0 +1,58 @@
+[
+  {
+    "id": "t01",
+    "title": "Treat 'off' and 'n' as false in get_debug_flag",
+    "kind": "single-file edit",
+    "instruction": "In src/flask/helpers.py, change get_debug_flag so that the values 'off' and 'n' are treated as false as well, case-insensitively, and update the docstring to list every value that is treated as false.",
+    "check": "t01.py"
+  },
+  {
+    "id": "t02",
+    "title": "Add is_truthy helper",
+    "kind": "single-file addition",
+    "instruction": "In src/flask/helpers.py add a function is_truthy(value: str | None) -> bool that returns True for the strings '1', 'true', 'yes' and 'on' (case-insensitive) and False for anything else, including None and the empty string.",
+    "check": "t02.py"
+  },
+  {
+    "id": "t03",
+    "title": "Add slugify helper",
+    "kind": "single-file addition",
+    "instruction": "In src/flask/helpers.py add a function slugify(text: str) -> str that lowercases the text, replaces each run of characters that are not ASCII letters or digits with a single hyphen, and strips leading and trailing hyphens.",
+    "check": "t03.py"
+  },
+  {
+    "id": "t04",
+    "title": "Create a new module",
+    "kind": "new file",
+    "instruction": "Create a new module src/flask/text_utils.py containing a function word_count(text: str) -> int that returns the number of whitespace-separated words in the text.",
+    "check": "t04.py"
+  },
+  {
+    "id": "t05",
+    "title": "Add Config.get_bool",
+    "kind": "method on a class",
+    "instruction": "Add a method get_bool(self, key: str, default: bool = False) -> bool to the Config class in src/flask/config.py. A missing key returns default. A string value is True for '1', 'true', 'yes' and 'on' (case-insensitive) and False otherwise. Any other value is converted with bool().",
+    "check": "t05.py"
+  },
+  {
+    "id": "t06",
+    "title": "flask config command (competition Task B)",
+    "kind": "multi-file feature, no files named",
+    "instruction": "Add a new built-in CLI command flask config that prints the loaded application's configuration as JSON, masking the values of any key containing SECRET, PASSWORD, TOKEN or KEY as \"***\". It must appear in flask --help, be covered by a test, and be documented alongside the other built-in commands.",
+    "check": "t06.py"
+  },
+  {
+    "id": "t07",
+    "title": "Rename a private function everywhere",
+    "kind": "multi-file refactor",
+    "instruction": "Rename the private function _split_blueprint_path to split_blueprint_path (no leading underscore) and update every place in src and tests that uses it. The test suite must still pass.",
+    "check": "t07.py"
+  },
+  {
+    "id": "t08",
+    "title": "Add clamp helper with validation",
+    "kind": "single-file addition",
+    "instruction": "In src/flask/helpers.py add a function clamp(value: float, low: float, high: float) -> float that limits value to the range from low to high, and raises ValueError if low is greater than high.",
+    "check": "t08.py"
+  }
+]

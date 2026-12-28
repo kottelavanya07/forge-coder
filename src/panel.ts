@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import type { TrueForge, TrueForgeApi } from '@truefoundry/trueforge-sdk';
 import { cancelAllEdits } from './cancel';
+import { beginRun } from './safety';
 import { resolveMentions, suggestMentions } from './mentions';
 
 interface ToolCallLite {
@@ -161,6 +162,9 @@ export class AgentPanel implements vscode.WebviewViewProvider {
       return;
     }
     this.busy = true;
+    if (text.trim().toLowerCase() !== 'continue') {
+      beginRun();
+    }
     this.stopped = false;
     this.post({ type: 'user', text });
     this.post({ type: 'busy', value: true });

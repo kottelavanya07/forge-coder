@@ -30,6 +30,10 @@
       {
         "command": "forge-coder.inlineEdit",
         "title": "Forge: Edit Selection"
+      },
+      {
+        "command": "forge-coder.revertRun",
+        "title": "Forge: Revert Last Agent Run"
       }
     ],
     "configuration": {
@@ -39,6 +43,60 @@
           "type": "number",
           "default": 7777,
           "description": "Port for the local MCP server that TrueForge connects to."
+        },
+        "forgeCoder.permissionMode": {
+          "type": "string",
+          "enum": [
+            "read-only",
+            "edits-only",
+            "edits-and-commands"
+          ],
+          "enumDescriptions": [
+            "The agent can read and search only. No edits, no commands.",
+            "The agent can propose edits (each one reviewed hunk by hunk). No commands.",
+            "Reviewed edits, and commands after you click Run (default)."
+          ],
+          "default": "edits-and-commands",
+          "description": "What the agent is allowed to do."
+        },
+        "forgeCoder.protectedPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".git/**",
+            ".env",
+            ".env.*",
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "**/*.lock",
+            ".vscode/**",
+            ".github/workflows/**",
+            "agents/**",
+            "LICENSE"
+          ],
+          "description": "Paths (globs, relative to the workspace folder) the agent may never change."
+        },
+        "forgeCoder.maxFilesPerRun": {
+          "type": "number",
+          "default": 8,
+          "description": "Most different files the agent may propose to change in one run."
+        },
+        "forgeCoder.maxEditsPerCall": {
+          "type": "number",
+          "default": 20,
+          "description": "Most edits the agent may send in one propose_edit call."
+        },
+        "forgeCoder.evalAutoAccept": {
+          "type": "boolean",
+          "default": false,
+          "description": "DANGEROUS. Evaluation mode for automatic test runs: edits are applied without review and commands run without asking. Leave off for normal use."
         }
       }
     },
@@ -83,7 +141,8 @@
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vscode-test",
-    "test:unit": "node scripts/unit-tests.js"
+    "test:unit": "node scripts/unit-tests.js",
+    "eval": "node eval/run-eval.mjs"
   },
   "devDependencies": {
     "@types/diff": "^7.0.2",
