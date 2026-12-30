@@ -109,6 +109,33 @@ async function baseline(tasks) {
   process.exit(bad === 0 ? 0 : 1);
 }
 
+// ---------- reference run: no model needed ----------
+async function reference(tasks) {
+  console.log('Reference run (no model): a known-correct solution is applied to each task, then its check and the regression tests run.');
+  console.log('These are NOT agent results. They prove that every check can pass and that a correct change keeps the tests green.\n');
+  let bad = 0;
+  for (const task of tasks) {
+    await resetRepo();
+    const a = await sh(`python "${path.join(here, 'reference', 'solutions.py')}" ${task.id}`);
+    if (a.code !== 0) {
+      console.log(`${task.id}  could not apply the reference solution: ${a.out.split('\n').slice(-2).join(' ')}`);
+      bad++;
+      continue;
+    }
+    const c = await sh(checkCommand(task));
+    const t = await sh(`python -m pytest ${testFiles} -q -x`);
+    const changed = (await sh('git status --porcelain')).out.split(/\r?\n/).filter(Boolean).length;
+    const ok = c.code === 0 && t.code === 0;
+    console.log(`${task.id}  check ${c.code === 0 ? 'pass' : 'FAIL'}, regression tests ${t.code === 0 ? 'pass' : 'FAIL'}, files changed ${changed}${ok ? '' : '   <-- needs attention'}`);
+    if (!ok) {
+      bad++;
+      console.log((c.code !== 0 ? c.out : t.out).split('\n').slice(-6).join('\n'));
+    }
+  }
+  await resetRepo();
+  console.log(bad === 0 ? '\nReference run OK: every check can pass with a correct change.' : `\n${bad} problem(s) found.`);
+  process.exit(bad === 0 ? 0 : 1);
+}
 // ---------- talking to the extension in evaluation mode ----------
 function readEvalInfo() {
   const file = path.join(os.tmpdir(), 'forge-coder-eval.json');
@@ -132,21 +159,39 @@ async function resetExtension(info) {
   }
 }
 
-// ---------- one agent run ----------
-async function runAgent(client, task) {
-  const started = Date.now();
-  const stat = { status: 'unknown', error: '', toolCalls: 0, modelRequests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, latencyS: 0 };
-  let sessionId;
+// ---------- one agent run (retries temporary errors and continues the same session) ----------
+const CONTINUE_TEXT =
+  'The previous attempt was interrupted by a temporary error. Continue the task from where you stopped. Do not repeat reads or edits you already made.';
+const RETRY_DELAYS_MS = [5000, 15000, 30000, 60000];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Problems that may go away by themselves. A daily quota ("retry in 21h") does not. */
+function isTransient(msg) {
+  if (/per day|PerDay|retry in \d+h/i.test(msg)) {
+    return false;
+  }
+  return /\b(429|5\d\d)\b|rate limit|quota|too many|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|network|overloaded|unavailable|high demand|unable to verify|certificate|cannot connect/i.test(
+    msg,
+  );
+}
+
+async function streamTurn(client, sessionId, text, stat, deadline) {
+  const r = { error: '', status: 'unknown', timedOut: false };
   let timer;
   try {
-    const { data: session } = await client.sessions.create({ agent: { name: agentName } });
-    sessionId = session.id;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      r.error = `timed out after ${timeoutS} s`;
+      r.timedOut = true;
+      return r;
+    }
     timer = setTimeout(() => {
-      stat.error ||= `timed out after ${timeoutS} s`;
+      r.error ||= `timed out after ${timeoutS} s`;
+      r.timedOut = true;
       client.sessions.cancel(sessionId).catch(() => undefined);
-    }, timeoutS * 1000);
+    }, remaining);
     const stream = await client.sessions.createTurnStream(sessionId, {
-      input: [{ type: 'user.message', content: task.instruction }],
+      input: [{ type: 'user.message', content: text }],
     });
     for await (const event of stream) {
       if (event.type === 'model.message') {
@@ -155,40 +200,67 @@ async function runAgent(client, task) {
         stat.toolCalls++;
       } else if (event.type === 'model.message.delta') {
         if (typeof event.content === 'string' && event.content.startsWith('[Model Error]')) {
-          stat.error ||= event.content;
+          r.error ||= event.content;
         }
       } else if (event.type === 'turn.update') {
         if (event.state?.status === 'paused') {
-          stat.error ||= 'the turn paused and waits for input';
+          r.error ||= 'the turn paused and waits for input';
           await client.sessions.cancel(sessionId).catch(() => undefined);
         }
       } else if (event.type === 'turn.done') {
         const s = event.state ?? {};
-        stat.status = s.status ?? 'unknown';
+        r.status = s.status ?? 'unknown';
         if (s.status === 'error') {
-          stat.error ||= s.message || 'the run failed';
+          r.error ||= s.message || 'the run failed';
         }
         if (s.status === 'done' && typeof s.output?.content === 'string' && s.output.content.startsWith('[Model Error]')) {
-          stat.error ||= s.output.content;
+          r.error ||= s.output.content;
         }
         const m = s.metrics ?? {};
-        stat.inputTokens = m.totalInputTokens ?? m.total_input_tokens ?? 0;
-        stat.outputTokens = m.totalOutputTokens ?? m.total_output_tokens ?? 0;
-        stat.totalTokens = m.totalTokens ?? m.total_tokens ?? 0;
-        stat.costUsd = m.totalCostInUsd ?? m.total_cost_in_usd ?? 0;
+        stat.inputTokens += m.totalInputTokens ?? m.total_input_tokens ?? 0;
+        stat.outputTokens += m.totalOutputTokens ?? m.total_output_tokens ?? 0;
+        stat.totalTokens += m.totalTokens ?? m.total_tokens ?? 0;
+        stat.costUsd += m.totalCostInUsd ?? m.total_cost_in_usd ?? 0;
       }
     }
   } catch (e) {
-    stat.error ||= e instanceof Error ? e.message : String(e);
+    r.error ||= e instanceof Error ? e.message : String(e);
   } finally {
     if (timer) {
       clearTimeout(timer);
     }
   }
+  return r;
+}
+
+async function runAgent(client, task) {
+  const started = Date.now();
+  const stat = { status: 'unknown', error: '', toolCalls: 0, modelRequests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, latencyS: 0, retries: 0 };
+  const deadline = started + timeoutS * 1000;
+  try {
+    const { data: session } = await client.sessions.create({ agent: { name: agentName } });
+    let text = task.instruction;
+    for (let attempt = 0; ; attempt++) {
+      const r = await streamTurn(client, session.id, text, stat, deadline);
+      stat.status = r.status;
+      stat.error = r.error;
+      if (!r.error && r.status === 'done') {
+        break;
+      }
+      if (r.timedOut || !r.error || !isTransient(r.error) || attempt >= RETRY_DELAYS_MS.length || Date.now() > deadline) {
+        break;
+      }
+      stat.retries++;
+      console.log(`  temporary error (${r.error.replace(/\s+/g, ' ').slice(0, 90)}), retry ${stat.retries} in ${RETRY_DELAYS_MS[attempt] / 1000}s`);
+      await sleep(RETRY_DELAYS_MS[attempt]);
+      text = stat.toolCalls > 0 ? CONTINUE_TEXT : task.instruction;
+    }
+  } catch (e) {
+    stat.error ||= e instanceof Error ? e.message : String(e);
+  }
   stat.latencyS = (Date.now() - started) / 1000;
   return stat;
 }
-
 // ---------- reporting ----------
 const esc = (v) => {
   const s = String(v ?? '');
@@ -206,7 +278,7 @@ const median = (a) => {
 const pct = (n, d) => (d ? `${((100 * n) / d).toFixed(0)}%` : 'n/a');
 
 function writeReports(outDir, rows, startedAt) {
-  const cols = ['id', 'title', 'outcome', 'check_passed', 'tests_passed', 'files_changed', 'tool_calls', 'model_requests', 'input_tokens', 'output_tokens', 'total_tokens', 'cost_usd', 'latency_s', 'error'];
+  const cols = ['id', 'title', 'outcome', 'check_passed', 'tests_passed', 'files_changed', 'tool_calls', 'model_requests', 'input_tokens', 'output_tokens', 'total_tokens', 'cost_usd', 'latency_s', 'retries', 'error'];
   const csv = [cols.join(',')]
     .concat(rows.map((r) => cols.map((c) => esc(r[c])).join(',')))
     .join('\n');
@@ -229,6 +301,7 @@ function writeReports(outDir, rows, startedAt) {
     `- **Latency** per completed task: mean ${mean(lat).toFixed(1)} s, median ${median(lat).toFixed(1)} s`,
     `- Tool calls per completed task: mean ${mean(completed.map((r) => r.tool_calls)).toFixed(1)}; model requests: mean ${mean(completed.map((r) => r.model_requests)).toFixed(1)}`,
     `- **Tokens** per completed task: mean ${Math.round(mean(completed.map((r) => r.total_tokens)))}; total over all attempts ${rows.reduce((s, r) => s + r.total_tokens, 0)}`,
+    `- Retries after temporary errors (network, overload, rate limit): ${rows.reduce((s, r) => s + (r.retries || 0), 0)}`,
     `- Cost reported by TrueForge, total: $${rows.reduce((s, r) => s + Number(r.cost_usd || 0), 0).toFixed(4)}`,
     '',
     '| id | outcome | check | tests | files | tools | requests | tokens | latency (s) | error |',
@@ -258,6 +331,9 @@ if (tasks.length === 0) {
 
 if (args.baseline) {
   await baseline(tasks);
+}
+if (args.reference) {
+  await reference(tasks);
 }
 
 const client = new TrueForge({ baseUrl, timeoutInSeconds: timeoutS + 60 });
@@ -298,6 +374,7 @@ for (const task of tasks) {
     total_tokens: stat.totalTokens,
     cost_usd: stat.costUsd,
     latency_s: Number(stat.latencyS.toFixed(1)),
+    retries: stat.retries,
     error: stat.error || (check.code === 0 ? '' : check.out.split('\n').slice(-1)[0]),
   };
   rows.push(row);
